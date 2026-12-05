@@ -26,6 +26,7 @@ Public types, all in `src/MkvBlockCipher/`:
 | `docs/security.md` | before touching an engine, a mode or key handling: constant-time design, mode rules, limits | an engine or S-box path changes, or its verification status changes |
 | `docs/benchmarks.md` | before a performance change: how to run and read the numbers | benchmark numbers change |
 | `docs/file-systems.md` | before designing file or disk encryption on this library | a mode is added or a cited system changes |
+| `docs/phase-plan.md` | before starting a change that follows an earlier review or run: the remaining changes and the open items register | an item opens or closes, or a change ships |
 | `README.md` | for the public API, engines and the script list | the public API, scripts or CI change |
 | `DISCLAIMER.md` | before writing about MKV sources, accuracy or ownership | the non-affiliation, warranty or liability wording changes |
 
