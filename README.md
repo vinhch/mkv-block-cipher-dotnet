@@ -229,7 +229,7 @@ The full tables, the kernel-path rows and the VariableTime gate are in [docs/ben
 
 ## Development
 
-Requirements: the .NET SDK pinned in `global.json`, 10.0.100 or a later 10.0 feature band. Everything else comes from NuGet.
+Requirements: the .NET SDK pinned in `global.json`, 10.0.400 or a later 10.0 feature band. Everything else comes from NuGet.
 
 | Script | Does |
 | --- | --- |
