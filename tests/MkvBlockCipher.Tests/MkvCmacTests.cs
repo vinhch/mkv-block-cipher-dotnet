@@ -189,8 +189,10 @@ public sealed class MkvCmacTests
     public void Tag_overlapping_data_throws()
     {
         using MkvCmac cmac = new(MkvBlockSize.Mkv128, Key(), 16);
-        byte[] buffer = new byte[32];
+        byte[] buffer = Message(32);
+        byte[] before = (byte[])buffer.Clone();
         AssertRejectsParameter("tag", () => cmac.ComputeTag(buffer, buffer.AsSpan(8, 16)));
+        Assert.Equal(before, buffer);
     }
 
     [Fact]

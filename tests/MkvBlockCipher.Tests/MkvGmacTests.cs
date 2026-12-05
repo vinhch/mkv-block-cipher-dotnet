@@ -16,7 +16,7 @@ public sealed class MkvGmacTests
         TheoryData<int, int> cases = new();
         foreach (int dataLength in new[] { 0, 1, 15, 16, 17, 1000 })
         {
-            foreach (int tagSize in new[] { 12, 16 })
+            foreach (int tagSize in new[] { 12, 13, 14, 15, 16 })
             {
                 cases.Add(dataLength, tagSize);
             }

@@ -51,7 +51,7 @@ public sealed class CmacTests
         Assert.Equal(Convert.FromHexString(tagHex), tag);
     }
 
-    // SP 800-38B examples for AES-192 and AES-256; the third message is 20 bytes.
+    // AES-192 and AES-256 example values from the NIST CSRC AES-CMAC examples; the third message is 20 bytes.
     [Theory]
     [InlineData(Aes192Key, 0, "d17ddf46adaacde531cac483de7a9367")]
     [InlineData(Aes192Key, 16, "9e99a7bf31e710900662f65e617c5184")]

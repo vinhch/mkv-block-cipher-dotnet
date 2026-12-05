@@ -53,7 +53,9 @@ aead.Decrypt(nonce, encrypted, tag, decrypted);
 
 // Large data: segments over MkvGcm. Keep the segment size the same for decrypt.
 // A random 7-byte prefix keeps one key to about 2^12 streams. Derive a key per stream for more.
-using var gcm = new MkvGcm(key, tagSizeInBytes: 16);
+// Every mode below gets its own key: sharing one with raw block encryption leaks the GCM hash key or the CMAC subkeys.
+byte[] gcmKey = RandomNumberGenerator.GetBytes(32);
+using var gcm = new MkvGcm(gcmKey, tagSizeInBytes: 16);
 byte[] noncePrefix = RandomNumberGenerator.GetBytes(MkvGcm.StreamNoncePrefixBytes);
 using var plainStream = new MemoryStream(message);
 using var sealedStream = new MemoryStream();
@@ -64,12 +66,14 @@ using var openedStream = new MemoryStream();
 MkvGcmStreaming.Decrypt(gcm, noncePrefix, sealedStream, openedStream);
 
 // Message authentication without encryption: CMAC (no nonce) or GMAC (a nonce that never repeats under one key).
-using var cmac = new MkvCmac(MkvBlockSize.Mkv128, key, tagSizeInBytes: 16);
+byte[] cmacKey = RandomNumberGenerator.GetBytes(32);
+using var cmac = new MkvCmac(MkvBlockSize.Mkv128, cmacKey, tagSizeInBytes: 16);
 byte[] cmacTag = new byte[cmac.TagSizeInBytes];
 cmac.ComputeTag(message, cmacTag);
 bool cmacOk = cmac.VerifyTag(message, cmacTag);
 
-using var gmac = new MkvGmac(key, tagSizeInBytes: 16);
+byte[] gmacKey = RandomNumberGenerator.GetBytes(32);
+using var gmac = new MkvGmac(gmacKey, tagSizeInBytes: 16);
 byte[] gmacNonce = RandomNumberGenerator.GetBytes(12);
 byte[] gmacTag = new byte[gmac.TagSizeInBytes];
 gmac.ComputeTag(gmacNonce, message, gmacTag);
@@ -211,6 +215,8 @@ GMAC (SP 800-38D) with MKV-128: `MkvGcm` with an empty plaintext, so a tag equal
 
 One `MkvCmac` or `MkvGmac` call covers at most `int.MaxValue` bytes, and the library has no incremental MAC for larger data. `MkvGcmStreaming` suits a caller who also wants encryption: it encrypts, and its associated data is a span with the same limit.
 
+### Errors
+
 | Exception | When |
 | --- | --- |
 | `ArgumentException` | A length is wrong, or two buffers partially overlap. `ParamName` names the argument |
@@ -242,7 +248,7 @@ Two revisions, `Rev2024` and `Rev2025` (default), share the S-box, the mix matri
 ## Security notes
 
 - The library has not been independently audited.
-- Use `MkvCtrHmac`, `MkvGcm`, `MkvGcmStreaming` or `MkvCcm` for untrusted data. CBC, CBC ciphertext stealing, CTR and XTS alone are unauthenticated.
+- Use `MkvCtrHmac`, `MkvGcm`, `MkvGcmStreaming` or `MkvCcm` for untrusted data, and `MkvCmac` or `MkvGmac` when the data needs authentication only. CBC, CBC ciphertext stealing, CTR and XTS alone are unauthenticated.
 - CBC IVs must be random, except that CBC ciphertext stealing for file names is deterministic by design. `MkvCtrHmac`, `MkvGcm` and `MkvCcm` nonces, and `MkvGcmStreaming` prefixes, must be unique per key.
 - Never reuse a nonce, a CTR counter range or an XTS data unit number under one key. A repeated `MkvGmac` nonce leaks the GHASH key.
 - Use a `MkvCmac` or `MkvGmac` key only for that MAC: a zero-block encryption under a `MkvCmac` key leaks its subkeys, and every `MkvGmac` tag is also a valid `MkvGcm` message under the same key.

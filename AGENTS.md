@@ -72,7 +72,7 @@ Some facts are copied across files and must change together:
 
 ## Layout
 
-- `src/MkvBlockCipher/`: public types at the root; `Kernels/` holds the engines (`ScalarEngine`, `TableEngine`, `X64/` with SSSE3, GFNI and AVX-512 paths, `Arm64/` with AdvSimd); `Modes/` holds CBC, CTR, CCM, GCM and GHASH, key wrap, XTS, padding and CTR-HMAC key derivation; `Primitives/` holds tables, parameters and the key schedule.
+- `src/MkvBlockCipher/`: public types at the root; `Kernels/` holds the engines (`ScalarEngine`, `TableEngine`, `X64/` with SSSE3, GFNI and AVX-512 paths, `Arm64/` with AdvSimd); `Modes/` holds CBC, CTR, CCM, CMAC, GCM and GHASH, key wrap, XTS, padding and CTR-HMAC key derivation; `Primitives/` holds tables, parameters and the key schedule.
 - `tests/MkvBlockCipher.Tests/`: xUnit v3 on Microsoft.Testing.Platform, mirroring the source folders; reference values in `TestData/`.
 - `benchmarks/MkvBlockCipher.Benchmarks/`: BenchmarkDotNet, Release only.
 - `samples/MkvBlockCipher.AotSmoke/`: native AOT publish check.
