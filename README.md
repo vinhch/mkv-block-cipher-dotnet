@@ -219,7 +219,7 @@ One `MkvCmac` or `MkvGmac` call covers at most `int.MaxValue` bytes, and the lib
 
 | Exception | When |
 | --- | --- |
-| `ArgumentException` | A length is wrong, or two buffers partially overlap. `ParamName` names the argument |
+| `ArgumentException` | A length is wrong, two buffers partially overlap, or a tag overlaps an input. `ParamName` names the argument |
 | `CryptographicException` | Bad padding, a bad tag in `MkvCtrHmac`, `MkvGcm`, `MkvGcmStreaming` or `MkvCcm`, or a failed key-wrap integrity check. The message is always "The data could not be decrypted." `MkvCmac.VerifyTag` and `MkvGmac.VerifyTag` return `false` instead |
 | `InvalidOperationException` | Key wrap methods on an `Mkv256` instance |
 | `ObjectDisposedException` | A method is called after `Dispose` |
@@ -228,7 +228,7 @@ One `MkvCmac` or `MkvGmac` call covers at most `int.MaxValue` bytes, and the lib
 
 - **Allocation.** The span overloads allocate nothing per call, except that `MkvCtrHmac` allocates when concurrent calls grow its pool, and `MkvGcmStreaming` allocates at least two pinned buffers per call; its async overloads can allocate more. The `byte[]` overloads allocate the result. Create one cipher per key and reuse it.
 - **Output sizes.** Use `BlockSizeBytes` for one block, `GetCiphertextLengthCbc` for CBC, `GetKeyWrapPaddedLength` for KWP, and the input length for CBC ciphertext stealing. The `Try` methods return `false` and write nothing when the destination is too short. The other overloads throw `ArgumentException`.
-- **In-place.** The same start for source and destination is allowed in every mode. Partial overlap throws.
+- **In-place.** The same start for source and destination is allowed in every encryption mode. Partial overlap throws. A tag must not overlap any input, in the AEAD and MAC types alike.
 - **Counters.** `TransformCtr` takes an initial counter of one block. A call whose counter would wrap past all-ones throws before it writes anything.
 - **Associated data.** `MkvCtrHmac`, `MkvGcm` and `MkvCcm` authenticate the associated data without encrypting it. Pass the same bytes to `Decrypt`.
 - **Concurrency.** `MkvCipher` block, CBC, CTR and key-wrap calls may run concurrently on one instance, but `Dispose` must not overlap them. `MkvCtrHmac`, `MkvXts`, `MkvGcm`, `MkvCcm`, `MkvCmac` and `MkvGmac` calls may run concurrently, and `Dispose` must not overlap them. `MkvGcmStreaming` is static and may run concurrently when its `MkvGcm` may.
