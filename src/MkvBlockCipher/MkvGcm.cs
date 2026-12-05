@@ -56,8 +56,21 @@ public sealed class MkvGcm : IDisposable
 
         TagSizeInBytes = tagSizeInBytes;
         _cipher = new MkvCipher(MkvBlockSize.Mkv128, key, revision, engine);
-        _h = GC.AllocateArray<byte>(BlockBytes, pinned: true);
-        Gcm.ComputeH(_cipher.Engine, _cipher.RoundKeys, _h);
+        try
+        {
+            _h = GC.AllocateArray<byte>(BlockBytes, pinned: true);
+            Gcm.ComputeH(_cipher.Engine, _cipher.RoundKeys, _h);
+        }
+        catch
+        {
+            if (_h is not null)
+            {
+                CryptographicOperations.ZeroMemory(_h);
+            }
+
+            _cipher.Dispose();
+            throw;
+        }
     }
 
     /// <summary>Tag length in bytes, fixed at construction.</summary>

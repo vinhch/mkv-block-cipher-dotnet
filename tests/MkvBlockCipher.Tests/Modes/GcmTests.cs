@@ -134,6 +134,30 @@ public sealed class GcmTests
         Assert.Equal(plaintext, decrypted);
     }
 
+    // NIST CAVP gcmEncryptExtIV128.rsp, [Keylen = 128] [IVlen = 96] [PTlen = 0] [AADlen = 128] [Taglen = 128], Count = 0.
+    // Copied without change. Empty plaintext with AAD is the GMAC shape.
+    [Fact]
+    public void Core_matches_gmac_shaped_cavp_vector()
+    {
+        AesTestEngine engine = new();
+        byte[] key = Convert.FromHexString("77be63708971c4e240d1cb79e8d77feb");
+        byte[] h = new byte[TagBytes];
+        Gcm.ComputeH(engine, key, h);
+
+        byte[] tag = new byte[TagBytes];
+        Gcm.Encrypt(
+            engine,
+            key,
+            h,
+            Convert.FromHexString("e0e00f19fed7ba0136a797f3"),
+            [],
+            [],
+            tag,
+            Convert.FromHexString("7a43ec1d9c0a5a78a0b16533a6213cab"));
+
+        Assert.Equal("209fcc8d3675ed938e9c7166709dd946", Convert.ToHexString(tag).ToLowerInvariant());
+    }
+
     [Fact]
     public void Decrypt_with_wrong_tag_returns_false_and_writes_nothing()
     {
