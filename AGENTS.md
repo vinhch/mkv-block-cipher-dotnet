@@ -1,6 +1,6 @@
 # Agent guide
 
-MkvBlockCipher is a .NET library (`net10.0`) for the MKV block cipher: `Mkv128` and `Mkv256` blocks, with block, CBC (including ciphertext stealing), CTR and CTR-then-HMAC modes, GCM (`Mkv128` only) with segmented streams, CCM (`Mkv128` only), MKV key wrap (KW and KWP, `Mkv128` only), and XTS (`Mkv128` only). Correctness is the bar: a change is right when every engine still produces the reference outputs, and the default engine stays constant-time. The repository is licensed for viewing only (`LICENSE`): never describe it as open source.
+MkvBlockCipher is a .NET library (`net10.0`) for the MKV block cipher: `Mkv128` and `Mkv256` blocks, with block, CBC (including ciphertext stealing), CTR and CTR-then-HMAC modes, CMAC on both block sizes, GCM (`Mkv128` only) with segmented streams, GMAC (`Mkv128` only), CCM (`Mkv128` only), MKV key wrap (KW and KWP, `Mkv128` only), and XTS (`Mkv128` only). Correctness is the bar: a change is right when every engine still produces the reference outputs, and the default engine stays constant-time. The repository is licensed for viewing only (`LICENSE`): never describe it as open source.
 
 Public types, all in `src/MkvBlockCipher/`:
 
@@ -12,6 +12,8 @@ Public types, all in `src/MkvBlockCipher/`:
 | `MkvGcm` | GCM (SP 800-38D) over MKV-128: 16, 24 or 32-byte key, 12-byte nonce, 12 to 16-byte tag, `Mkv128` only. Also `EncryptSegment` and `DecryptSegment` for STREAM segments |
 | `MkvGcmStreaming` | Static segmented streams over `MkvGcm` (STREAM construction, ePrint 2015/189): `Stream` in and out, sync and async, segments of 16 bytes to 16 MiB. `Mkv128` only, through `MkvGcm` |
 | `MkvCcm` | CCM (SP 800-38C) over MKV-128: 16, 24 or 32-byte key, 7 to 13-byte nonce, 4 to 16-byte even tag, `Mkv128` only |
+| `MkvCmac` | CMAC (SP 800-38B) over either block size: the `MkvCipher` key lengths, 8-byte to block-size tag, `ComputeTag` and `VerifyTag`, no nonce. Rb 0x425 for `Mkv256` is this project's choice |
+| `MkvGmac` | GMAC (SP 800-38D) over MKV-128: `MkvGcm` with an empty plaintext, 16, 24 or 32-byte key, 12-byte nonce, 12 to 16-byte tag, `ComputeTag` and `VerifyTag`, `Mkv128` only |
 | `MkvBlockSize` | `Mkv128` (16-byte block) or `Mkv256` (32-byte block) |
 | `MkvRevision` | `Rev2024` (earlier draft) or `Rev2025` (default) |
 | `MkvEngine` | `ConstantTime` (default) or `VariableTime` (table lookups, timing depends on data) |
@@ -45,7 +47,7 @@ Some facts are copied across files and must change together:
 
 ## Constant-time and performance rules
 
-- `ConstantTime` paths, engines and modes never branch on or index memory by secret data: keys, round keys, H, tweaks, block state, tags and unwrapped key bytes. Branches test CPU flags or public values (lengths, block counts, revision, layer direction). `TableEngine` is the only variable-time engine; it backs `MkvEngine.VariableTime` and nothing else.
+- `ConstantTime` paths, engines and modes never branch on or index memory by secret data: keys, round keys, H, tweaks, CMAC subkeys, block state, tags and unwrapped key bytes. Branches test CPU flags or public values (lengths, block counts, revision, layer direction). `TableEngine` is the only variable-time engine; it backs `MkvEngine.VariableTime` and nothing else.
 - No heap allocation in round loops or span paths: scratch is `stackalloc` per call; tables are `static ReadOnlySpan<byte>` properties over constant data, or `static readonly` fields built once. The `byte[]` overloads allocate their result, and `DecryptCbc` also a scratch buffer of the ciphertext length, and `DecryptKeyWrapPadded` a scratch buffer of the ciphertext length minus 8, because the integrity check runs after unwrap. `MkvCtrHmac` is the one exception to the span-path rule: a call rents a pooled `IncrementalHash`, and the pool allocates only when concurrent calls outgrow it, so a warm single-threaded call allocates nothing. `MkvGcmStreaming` is a second exception: each call allocates at least two pinned buffers, zeroed before it returns, and its async overloads can allocate more through the async state machine.
 - In encryption and decryption, virtual dispatch through `BlockEngine` happens at most once per block or batch, never per round; engine classes are sealed. The key schedule is the exception: it calls `engine.Round` 4R times, once per key.
 - Nothing enforces these rules but review: no analyzer or test checks allocation, dispatch or timing.

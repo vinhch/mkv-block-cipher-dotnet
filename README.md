@@ -1,6 +1,6 @@
 # MkvBlockCipher ![GitHub Actions Workflow Status](https://img.shields.io/github/actions/workflow/status/vinhch/mkv-block-cipher-dotnet/test.yml?branch=main)
 
-MkvBlockCipher is a .NET library for the MKV block cipher, with 128-bit and 256-bit blocks, CBC (padded, unpadded or ciphertext stealing) and CTR modes, an authenticated mode (CTR with HMAC-SHA256), GCM (SP 800-38D authenticated encryption with segmented streams, 128-bit blocks only), CCM (SP 800-38C authenticated encryption, 128-bit blocks only), MKV key wrap (KW and KWP, 128-bit blocks only), and XTS (IEEE 1619 sector encryption, 128-bit blocks only). The block cipher takes 128, 192 or 256-bit keys on 128-bit blocks and 256, 384 or 512-bit keys on 256-bit blocks; each mode type states its own key length in the [API reference](#api-reference).
+MkvBlockCipher is a .NET library for the MKV block cipher, with 128-bit and 256-bit blocks, CBC (padded, unpadded or ciphertext stealing) and CTR modes, an authenticated mode (CTR with HMAC-SHA256), CMAC (SP 800-38B message authentication, both block sizes), GCM (SP 800-38D authenticated encryption with segmented streams, 128-bit blocks only), GMAC (SP 800-38D message authentication, 128-bit blocks only), CCM (SP 800-38C authenticated encryption, 128-bit blocks only), MKV key wrap (KW and KWP, 128-bit blocks only), and XTS (IEEE 1619 sector encryption, 128-bit blocks only). The block cipher takes 128, 192 or 256-bit keys on 128-bit blocks and 256, 384 or 512-bit keys on 256-bit blocks; each mode type states its own key length in the [API reference](#api-reference).
 
 This is an unofficial implementation and has not been audited. Read [DISCLAIMER.md](DISCLAIMER.md) and [docs/security.md](docs/security.md) before you protect data with it.
 
@@ -62,9 +62,21 @@ MkvGcmStreaming.Encrypt(gcm, noncePrefix, plainStream, sealedStream);
 sealedStream.Position = 0;
 using var openedStream = new MemoryStream();
 MkvGcmStreaming.Decrypt(gcm, noncePrefix, sealedStream, openedStream);
+
+// Message authentication without encryption: CMAC (no nonce) or GMAC (a nonce that never repeats under one key).
+using var cmac = new MkvCmac(MkvBlockSize.Mkv128, key, tagSizeInBytes: 16);
+byte[] cmacTag = new byte[cmac.TagSizeInBytes];
+cmac.ComputeTag(message, cmacTag);
+bool cmacOk = cmac.VerifyTag(message, cmacTag);
+
+using var gmac = new MkvGmac(key, tagSizeInBytes: 16);
+byte[] gmacNonce = RandomNumberGenerator.GetBytes(12);
+byte[] gmacTag = new byte[gmac.TagSizeInBytes];
+gmac.ComputeTag(gmacNonce, message, gmacTag);
+bool gmacOk = gmac.VerifyTag(gmacNonce, message, gmacTag);
 ```
 
-Use `MkvCtrHmac`, `MkvGcm`, `MkvGcmStreaming` or `MkvCcm` for data from untrusted sources. Limits and key handling are in [docs/security.md](docs/security.md).
+Use `MkvCtrHmac`, `MkvGcm`, `MkvGcmStreaming` or `MkvCcm` for data from untrusted sources, and `MkvCmac` or `MkvGmac` when the data needs authentication only. Limits and key handling are in [docs/security.md](docs/security.md).
 
 ## API reference
 
@@ -171,12 +183,38 @@ CCM (SP 800-38C) with MKV-128 as the block cipher: authenticated encryption with
 | `void Decrypt(nonce, ciphertext, tag, plaintext, associatedData = default)` | Decrypts, then verifies the tag. On failure zeroes `plaintext` and throws |
 | `void Dispose()` | As for `MkvCipher` |
 
-### Errors
+### MkvCmac
+
+CMAC (SP 800-38B) with the MKV block cipher: a deterministic message authentication code with no nonce. Implements `IDisposable`.
+
+| Member | Notes |
+| --- | --- |
+| `MkvCmac(MkvBlockSize, ReadOnlySpan<byte> key, int tagSizeInBytes, MkvRevision = Rev2025, MkvEngine = ConstantTime)` | The key lengths are those of `MkvCipher` for the block size. The tag is 8 bytes up to the block size. Over `Mkv256` the subkey constant 0x425 is this project's choice |
+| `const int MinTagSizeInBytes` | 8 |
+| `MkvBlockSize BlockSize`, `int TagSizeInBytes` | Fixed at construction |
+| `void ComputeTag(data, tag)` | `tag` has `TagSizeInBytes` bytes and must not overlap `data` |
+| `bool VerifyTag(data, tag)` | Fixed-time compare. Returns `false` on a mismatch |
+| `void Dispose()` | Zeroes the subkeys and the round keys. Later calls throw `ObjectDisposedException` |
+
+### MkvGmac
+
+GMAC (SP 800-38D) with MKV-128: `MkvGcm` with an empty plaintext, so a tag equals the `MkvGcm.Encrypt` tag for the same key, nonce, tag size and data as associated data. Implements `IDisposable`.
+
+| Member | Notes |
+| --- | --- |
+| `MkvGmac(ReadOnlySpan<byte> key, int tagSizeInBytes, MkvRevision = Rev2025, MkvEngine = ConstantTime)` | The key is 16, 24 or 32 bytes. The tag is 12 to 16 bytes. `Mkv128` only |
+| `static KeySizes NonceByteSizes`, `static KeySizes TagByteSizes` | Nonce: exactly 12 bytes. Tag: 12 to 16 bytes |
+| `int TagSizeInBytes` | Fixed at construction |
+| `void ComputeTag(nonce, data, tag)` | `tag` has `TagSizeInBytes` bytes and must not overlap `data` or `nonce` |
+| `bool VerifyTag(nonce, data, tag)` | Fixed-time compare. Returns `false` on a mismatch |
+| `void Dispose()` | As for `MkvCipher` |
+
+One `MkvCmac` or `MkvGmac` call covers at most `int.MaxValue` bytes, and the library has no incremental MAC for larger data. `MkvGcmStreaming` suits a caller who also wants encryption: it encrypts, and its associated data is a span with the same limit.
 
 | Exception | When |
 | --- | --- |
 | `ArgumentException` | A length is wrong, or two buffers partially overlap. `ParamName` names the argument |
-| `CryptographicException` | Bad padding, a bad tag or a failed key-wrap integrity check. The message is always "The data could not be decrypted." |
+| `CryptographicException` | Bad padding, a bad tag in `MkvCtrHmac`, `MkvGcm`, `MkvGcmStreaming` or `MkvCcm`, or a failed key-wrap integrity check. The message is always "The data could not be decrypted." `MkvCmac.VerifyTag` and `MkvGmac.VerifyTag` return `false` instead |
 | `InvalidOperationException` | Key wrap methods on an `Mkv256` instance |
 | `ObjectDisposedException` | A method is called after `Dispose` |
 
@@ -187,7 +225,7 @@ CCM (SP 800-38C) with MKV-128 as the block cipher: authenticated encryption with
 - **In-place.** The same start for source and destination is allowed in every mode. Partial overlap throws.
 - **Counters.** `TransformCtr` takes an initial counter of one block. A call whose counter would wrap past all-ones throws before it writes anything.
 - **Associated data.** `MkvCtrHmac`, `MkvGcm` and `MkvCcm` authenticate the associated data without encrypting it. Pass the same bytes to `Decrypt`.
-- **Concurrency.** `MkvCipher` block, CBC, CTR and key-wrap calls may run concurrently on one instance, but `Dispose` must not overlap them. `MkvCtrHmac`, `MkvXts`, `MkvGcm` and `MkvCcm` calls may run concurrently, and `Dispose` must not overlap them. `MkvGcmStreaming` is static and may run concurrently when its `MkvGcm` may.
+- **Concurrency.** `MkvCipher` block, CBC, CTR and key-wrap calls may run concurrently on one instance, but `Dispose` must not overlap them. `MkvCtrHmac`, `MkvXts`, `MkvGcm`, `MkvCcm`, `MkvCmac` and `MkvGmac` calls may run concurrently, and `Dispose` must not overlap them. `MkvGcmStreaming` is static and may run concurrently when its `MkvGcm` may.
 - **Limits.** Message length limits and nonce rules are in [docs/security.md](docs/security.md#limits).
 
 ## Revisions
@@ -206,7 +244,8 @@ Two revisions, `Rev2024` and `Rev2025` (default), share the S-box, the mix matri
 - The library has not been independently audited.
 - Use `MkvCtrHmac`, `MkvGcm`, `MkvGcmStreaming` or `MkvCcm` for untrusted data. CBC, CBC ciphertext stealing, CTR and XTS alone are unauthenticated.
 - CBC IVs must be random, except that CBC ciphertext stealing for file names is deterministic by design. `MkvCtrHmac`, `MkvGcm` and `MkvCcm` nonces, and `MkvGcmStreaming` prefixes, must be unique per key.
-- Never reuse a nonce, a CTR counter range or an XTS data unit number under one key.
+- Never reuse a nonce, a CTR counter range or an XTS data unit number under one key. A repeated `MkvGmac` nonce leaks the GHASH key.
+- Use a `MkvCmac` or `MkvGmac` key only for that MAC: a zero-block encryption under a `MkvCmac` key leaks its subkeys, and every `MkvGmac` tag is also a valid `MkvGcm` message under the same key.
 - Key wrap protects key data under a key-encryption key. Use a key-encryption key only for key wrap, and see the key wrap rules in [docs/security.md](docs/security.md#mode-rules).
 - `Dispose` zeroes the round keys. Details and limits are in [docs/security.md](docs/security.md).
 
@@ -222,8 +261,10 @@ Throughput in MB/s (10^6 bytes per second) on a 1 MiB payload, with `ConstantTim
 | CtrHmac encrypt | 83.03 | 80.13 |
 | GCM encrypt | 185.09 | n/a |
 | XTS encrypt | 273.21 | n/a |
+| CMAC compute | 26.49 | 16.49 |
+| GMAC compute | 926.65 | n/a |
 
-The GCM and XTS rows are from a `--quick` run with a wide Error; see docs/benchmarks.md. They come from a later quick run on the current kernels, so they are not directly comparable with the other rows, which predate them.
+The GCM, XTS, CMAC and GMAC rows are from `--quick` runs with a wide Error; see docs/benchmarks.md. They come from later quick runs on the current kernels, so they are not directly comparable with the other rows, which predate them. CMAC and GMAC authenticate the whole 1 MiB payload as one call.
 
 The full tables, the kernel-path rows and the VariableTime gate are in [docs/benchmarks.md](docs/benchmarks.md).
 

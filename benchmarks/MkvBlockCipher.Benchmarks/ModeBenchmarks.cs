@@ -6,11 +6,12 @@ namespace MkvBlockCipher.Benchmarks;
 
 // Setup builds the key and buffers, so the timed calls run only the mode. CtrHmac uses empty associated data.
 [MemoryDiagnoser]
-[SuppressMessage("Design", "CA1001", Justification = "BenchmarkDotNet runs the GlobalCleanup method, which disposes both instances.")]
+[SuppressMessage("Design", "CA1001", Justification = "BenchmarkDotNet runs the GlobalCleanup method, which disposes every instance.")]
 public class ModeBenchmarks
 {
     private MkvCipher _cipher = null!;
     private MkvCtrHmac _authenticated = null!;
+    private MkvCmac _cmac = null!;
     private byte[] _plaintext = null!;
     private byte[] _iv = null!;
     private byte[] _counter = null!;
@@ -19,6 +20,7 @@ public class ModeBenchmarks
     private byte[] _ctrOutput = null!;
     private byte[] _nonce = null!;
     private byte[] _tag = null!;
+    private byte[] _cmacTag = null!;
     private byte[] _authCiphertext = null!;
 
     [Params(MkvBlockSize.Mkv128, MkvBlockSize.Mkv256)]
@@ -48,6 +50,8 @@ public class ModeBenchmarks
         _authenticated = new MkvCtrHmac(BlockSize, key, engine: Engine);
 
         int blockBytes = _cipher.BlockSizeBytes;
+        _cmac = new MkvCmac(BlockSize, key, tagSizeInBytes: blockBytes, engine: Engine);
+        _cmacTag = new byte[blockBytes];
         _plaintext = RandomNumberGenerator.GetBytes(Size);
         _iv = RandomNumberGenerator.GetBytes(blockBytes);
         _counter = new byte[blockBytes];
@@ -66,6 +70,7 @@ public class ModeBenchmarks
     {
         _cipher.Dispose();
         _authenticated.Dispose();
+        _cmac.Dispose();
     }
 
     [Benchmark]
@@ -79,4 +84,7 @@ public class ModeBenchmarks
 
     [Benchmark]
     public void CtrHmacEncrypt() => _authenticated.Encrypt(_nonce, _plaintext, _authCiphertext, _tag);
+
+    [Benchmark]
+    public void CmacCompute() => _cmac.ComputeTag(_plaintext, _cmacTag);
 }

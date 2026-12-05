@@ -4,7 +4,7 @@ Security design, key handling, mode rules and limits for this library. Read it b
 
 ## Constant-time design
 
-`MkvEngine.ConstantTime` is the default. It is designed so that no branch and no memory index depends on secret data: keys, round keys, H, tweaks, block state, tags and unwrapped key bytes. Each part keeps that rule in its own way.
+`MkvEngine.ConstantTime` is the default. It is designed so that no branch and no memory index depends on secret data: keys, round keys, H, tweaks, CMAC subkeys L, K1 and K2, block state, tags and unwrapped key bytes. Each part keeps that rule in its own way.
 
 - S-box on x64 without GFNI, with SSSE3, and in the batch kernels when AVX is absent: each table row is a 16-entry byte shuffle. Every row is read for every byte, and a compare keeps the row that the high nibble selects.
 - S-box on ARM64: AdvSimd table lookups over tables held in registers, so no load address depends on the data.
@@ -15,9 +15,10 @@ Security design, key handling, mode rules and limits for this library. Read it b
 - Software GHASH (GCM without PCLMUL): the carry-less products are built from masked integer multiplies, with no table and no index by data.
 - GHASH with PCLMUL (x64 with the PCLMULQDQ flag): the CPU carry-less multiply, with no table. The branch tests the CPU flag only.
 - XTS tweak doubling: the reduction is a mask made by negating the top bit, so the update has no branch on tweak bytes.
+- CMAC subkey doubling: the reduction is a mask made by negating the top bit, so K1 and K2 are derived with no branch on L or K1.
 - CBC padding check: every byte of the last block is read, and the result is built from masks.
 - Key wrap unwrap (`DecryptKeyWrapPadded`): every byte of the padded output is read into one mask, and the length and prefix checks run before the one decision. The MLI range check uses non-short-circuit comparisons; the padding check uses a mask derived from the MLI by sign. KW checks the initial value with `FixedTimeEquals`.
-- Tag check in `MkvCtrHmac`, `MkvGcm` and `MkvCcm`: `CryptographicOperations.FixedTimeEquals`.
+- Tag check in `MkvCtrHmac`, `MkvGcm`, `MkvCcm`, `MkvCmac` and `MkvGmac` (`VerifyTag` for the last two): `CryptographicOperations.FixedTimeEquals`.
 
 The test suite has no timing test, so this is a design property, not a measured one.
 
@@ -34,6 +35,8 @@ Vector registers are not cleared after use, zmm registers included, as with the 
 - `Dispose` zeroes the round keys. Every method then throws `ObjectDisposedException`. A second `Dispose` does nothing.
 - `MkvCtrHmac` takes a 32-byte key and derives two keys with HKDF-SHA256 and an empty salt: one for the cipher and one for the MAC. Each info string names its purpose, block size and revision. The cipher key is zeroed after construction. The MAC key sits in a pinned array until `Dispose` zeroes it, and each pooled HMAC state keeps its own copy until `Dispose` releases it.
 - `MkvGcm` keeps the derived GHASH key H in a pinned array until `Dispose` zeroes it.
+- `MkvCmac` keeps the subkeys K1 and K2 in a pinned array until `Dispose` zeroes it, next to the round keys of its cipher. L is zeroed after the derivation and not kept.
+- `MkvGmac` holds H through its internal `MkvGcm`, so it follows the `MkvGcm` rule.
 - The library does not zero the buffers you pass in, with one exception: the destination of a failed decrypt is zeroed. Zero your own keys, plaintext and temporary buffers when you finish with them.
 
 ## Mode rules
@@ -54,6 +57,11 @@ Vector registers are not cleared after use, zmm registers included, as with the 
 - Key wrap has no associated data: it does not bind a wrapped key to a file, dataset or other context. Keep that binding in the metadata.
 - Key wrap reveals the key length. KW output is the key length plus 8 bytes. KWP output reveals the key length only up to a multiple of 8.
 - Use a key-encryption key only for key wrap, not for `EncryptBlock`, CBC or CTR.
+- `MkvCmac` is CMAC ([SP 800-38B](https://csrc.nist.gov/pubs/sp/800/38/b/upd1/final)) with the MKV block cipher: a deterministic tag of 8 bytes up to the block size, with no nonce. `VerifyTag` returns `false` on a mismatch, with a fixed-time compare. Over `Mkv256` the doubling constant is 0x425, this project's choice, because SP 800-38B covers only 64-bit and 128-bit blocks; no conformance is claimed for it. A truncated tag weakens forgery resistance.
+- `MkvGmac` is GMAC ([SP 800-38D](https://csrc.nist.gov/pubs/sp/800/38/d/final)) over MKV-128: `MkvGcm` with an empty plaintext, so the tag equals the `MkvGcm.Encrypt` tag for the same key, nonce, tag size and data as associated data. `VerifyTag` returns `false` on a mismatch, with a fixed-time compare. A truncated tag weakens forgery resistance.
+- Use a `MkvCmac` key only for that MAC. L = E_K(0^b), so a raw block encryption of a zero block under the same key, or CTR on an all-zero counter with known plaintext, reveals L, K1 and K2 and allows forgeries.
+- Use a `MkvGmac` key only for that MAC. Every `MkvGmac` tag is also a valid `MkvGcm` message with an empty ciphertext under the same key.
+- `MkvCmac` and `MkvGmac` authenticate but do not encrypt, and neither has an incremental interface: one call takes the whole data as one span. `MkvGcmStreaming` suits a caller who also wants encryption; it encrypts, and its associated data is a span with the same limit.
 
 ## Nonces, IVs and counters
 
@@ -63,6 +71,8 @@ Vector registers are not cleared after use, zmm registers included, as with the 
 - `MkvCtrHmac` nonce: `BlockSizeBytes - 4` bytes, which is 12 bytes for `Mkv128` and 28 bytes for `Mkv256`. Never reuse a nonce under one key. With 96-bit random nonces, the chance of a repeat reaches about 2^-33 at 2^32 messages under one key, so keep each key well below that count.
 - `MkvGcm` nonce: exactly 12 bytes. Never reuse a nonce under one key: a repeat reveals the XOR of the two plaintexts and lets an attacker forge tags. With random 96-bit nonces, keep the messages under one key at or below 2^32, the SP 800-38D bound for random IVs.
 - `MkvCcm` nonce: 7 to 13 bytes, unique per key. A repeat reveals the XOR of the two plaintexts and lets an attacker forge tags. The nonce is the only freshness the mode has, and its length sets the payload limit (see Limits). Choose the length per format, and keep it fixed for a key.
+- `MkvGmac` nonce: exactly 12 bytes, unique per key. A repeat under one key reveals the GHASH key H and lets an attacker forge tags for any data. With random 96-bit nonces, keep the messages under one key at or below 2^32, as for `MkvGcm`.
+- `MkvCmac` has no nonce: the same key and data always give the same tag, so a valid tag can be replayed. Bind freshness into the data when the format needs it.
 - `MkvGcmStreaming` prefix: 7 bytes, the same for every segment of one stream. Use one key and one prefix per stream: derive a key per stream, for example with HKDF-SHA256 over a master key and a random salt that the caller stores. Sharing one key across streams is safe only with prefixes that never repeat, such as a counter. With random 7-byte prefixes, keep it to about 2^12 streams per key, a collision chance near 2^-33. A repeated prefix repeats GCM nonces, which reveals the XOR of the plaintexts and lets an attacker forge tags.
 - `MkvGcmStreaming` context: put context such as a file id in `associatedData`, or in the HKDF `info` when the key is derived per stream. Without either, an attacker can swap two whole streams, with their salts, and each decrypts as the other.
 - `MkvGcmStreaming` rollback: nothing stops a rollback to an older complete stream under the same key, prefix and associated data.
@@ -79,12 +89,17 @@ Vector registers are not cleared after use, zmm registers included, as with the 
 | `MkvCcm` message | 2^(8q) - 1 bytes, where q = 15 - nonce length: 65535 bytes for a 13-byte nonce, 16777215 bytes for a 12-byte nonce. Nonces of 7 to 11 bytes allow any `int` length | `ArgumentException`, no output |
 | `MkvCcm` tag | 4 to 16 bytes, an even length, taken from the `tag` span | `ArgumentException`, no output |
 | `MkvCcm` nonce | 7 to 13 bytes | `ArgumentException`, no output |
+| `MkvCmac` tag | 8 bytes up to the block size (16 for `Mkv128`, 32 for `Mkv256`), fixed at construction. The 8-byte minimum is the 64-bit floor of SP 800-38B Appendix A.2 | `ArgumentOutOfRangeException` at construction; `ArgumentException` for a span of another length |
+| `MkvCmac` messages per key | At most 2^48 for a 128-bit block (SP 800-38B Appendix B). SP 800-38B gives no figure for `Mkv256`; this project keeps the same 2^48 bound as a conservative choice. NIST decided in 2025 to revise SP 800-38B, so check the current text | Not enforced |
+| `MkvCmac` and `MkvGmac` data | At most `int.MaxValue` bytes in one call. There is no incremental MAC for larger data | Not reachable: the length is an `int` |
+| `MkvGmac` tag | 12 to 16 bytes, fixed at construction, as for `MkvGcm` | `ArgumentOutOfRangeException` at construction; `ArgumentException` for a span of another length |
+| `MkvGmac` nonce | Exactly 12 bytes | `ArgumentException`, no output |
 | `MkvGcmStreaming` segment size | 16 bytes to 16 MiB (`MinSegmentSizeBytes` to `MaxSegmentSizeBytes`). Encrypt and decrypt must use the same size; it is not stored | `ArgumentOutOfRangeException`, no output |
 | `MkvGcmStreaming` segments per stream | At most 2^32 segments, so at most 2^32 times the segment size in bytes | `ArgumentException` on encrypt, after earlier segments were written; `CryptographicException` on decrypt, before that segment is decrypted |
 | Key wrap length | KW: a multiple of 8 bytes, at least 16 for wrap and at least 24 for unwrap. KWP: at least 1 byte to wrap, at least 16 to unwrap. `Mkv128` only. | `ArgumentException`, or `InvalidOperationException` on `Mkv256` |
 | Key wrap output | An output that does not fit in an `int`: `GetKeyWrapPaddedLength` throws | `ArgumentOutOfRangeException` |
 | XTS data unit | 16 bytes to 2^20 blocks (16 MiB) | `ArgumentException`, no output |
-| Key length | `Mkv128`: 16, 24 or 32 bytes. `Mkv256`: 32, 48 or 64 bytes. `MkvCtrHmac`: 32 bytes. `MkvGcm` and `MkvCcm`: 16, 24 or 32 bytes. `MkvXts`: 32 or 64 bytes, with two different halves. | `ArgumentException` |
+| Key length | `Mkv128`: 16, 24 or 32 bytes. `Mkv256`: 32, 48 or 64 bytes. `MkvCtrHmac`: 32 bytes. `MkvGcm` and `MkvCcm`: 16, 24 or 32 bytes. `MkvCmac`: the `MkvCipher` lengths of its block size. `MkvGmac`: 16, 24 or 32 bytes. `MkvXts`: 32 or 64 bytes, with two different halves. | `ArgumentException` |
 
 The unwrap destination must hold at least `ciphertext.Length - 8` bytes. `TryDecryptKeyWrapPadded` returns `false` for a shorter destination; the other overloads throw `ArgumentException`.
 
@@ -94,6 +109,7 @@ The unwrap destination must hold at least `ciphertext.Length - 8` bytes. `TryDec
 - `MkvXts` methods are safe to call concurrently after construction. `Dispose` must not overlap them.
 - `MkvGcm` methods are safe to call concurrently after construction. `Dispose` must not overlap them.
 - `MkvCcm` methods are safe to call concurrently after construction. `Dispose` must not overlap them.
+- `MkvCmac` and `MkvGmac` methods are safe to call concurrently after construction. `Dispose` must not overlap them.
 - `MkvCtrHmac` methods are safe to call concurrently after construction. Each call rents a pooled HMAC state, so the pool grows with concurrency. `Dispose` must not overlap them.
 - `MkvGcmStreaming` methods are static and safe to call concurrently when their `MkvGcm` is. The `MkvGcm` must not be disposed until the call returns, or until the returned `ValueTask` completes.
 
