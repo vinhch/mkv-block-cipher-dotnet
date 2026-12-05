@@ -10,7 +10,11 @@ Setup: the default revision Rev2025 and engine ConstantTime, with a 32-byte key 
 
 Rows are kernel paths. Default sets no toggle, so it uses the best kernel branch the CPU supports. NoHwIntrinsic (`DOTNET_EnableHWIntrinsic=0`) is the only toggle that changes the engine class: it runs the scalar engine. NoGfni (`DOTNET_EnableGFNI=0`) and NoAvx2 (`DOTNET_EnableAVX2=0`) keep the SIMD engine and switch one kernel branch each. NoGfni leaves AVX2 on, and NoAvx2 leaves GFNI on. No row runs the SSSE3-only path with both AVX2 and GFNI off.
 
-All four jobs use BenchmarkDotNet's Default job. Each job is its own process with its environment toggle set. MB/s is 10^6 payload bytes per second: the Size column for the mode rows, and the block size for EncryptBlock.
+All four jobs use BenchmarkDotNet's Default job. Each job is its own process with its environment toggle set.
+
+## Units and columns
+
+MB/s means 10^6 payload bytes per second. The byte count is the size column of each throughput table (`16 B`, `1 KiB`, `1040 B`, `64 KiB` or `1 MiB`); `1040 B` is 1 KiB plus one 16-byte block, so the last block is partial. `EncryptBlock` has no size column: its `Block` column names the block size, and each call handles one block, 16 B for `Mkv128` and 32 B for `Mkv256`. The `Ratio` column in [VariableTime](#variabletime) is dimensionless, ConstantTime divided by VariableTime; its two time columns are elapsed time per call with the unit written in each cell (`ns` nanoseconds, `us` microseconds, `ms` milliseconds). Allocation figures are bytes per warm call, and `-` means 0 B. Where the prose quotes an `Error`, it is BenchmarkDotNet's reported uncertainty on the mean as a percentage of that mean; the tables print the mean only.
 
 ## Run
 

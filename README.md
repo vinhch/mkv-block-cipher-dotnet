@@ -51,9 +51,33 @@ aead.Encrypt(nonce, message, encrypted, tag);
 byte[] decrypted = new byte[encrypted.Length];
 aead.Decrypt(nonce, encrypted, tag, decrypted);
 
+// Every mode below gets its own key: sharing one with raw block encryption leaks the GCM hash key or the CMAC subkeys.
+
+// GCM: one message with a 12-byte nonce and a 16-byte tag. The tag is checked before any plaintext is written.
+byte[] messageGcmKey = RandomNumberGenerator.GetBytes(32);
+using var messageGcm = new MkvGcm(messageGcmKey, tagSizeInBytes: 16);
+byte[] gcmNonce = RandomNumberGenerator.GetBytes(12);
+byte[] associatedData = "header"u8.ToArray();
+byte[] sealedMessage = new byte[message.Length];
+byte[] messageTag = new byte[messageGcm.TagSizeInBytes];
+messageGcm.Encrypt(gcmNonce, message, sealedMessage, messageTag, associatedData);
+
+byte[] openedMessage = new byte[sealedMessage.Length];
+messageGcm.Decrypt(gcmNonce, sealedMessage, messageTag, openedMessage, associatedData);
+
+// CCM: a 7- to 13-byte nonce, and the tag length comes from the tag span.
+byte[] ccmKey = RandomNumberGenerator.GetBytes(32);
+using var ccm = new MkvCcm(ccmKey);
+byte[] ccmNonce = RandomNumberGenerator.GetBytes(12);
+byte[] ccmCiphertext = new byte[message.Length];
+byte[] ccmTag = new byte[16];
+ccm.Encrypt(ccmNonce, message, ccmCiphertext, ccmTag);
+
+byte[] ccmPlaintext = new byte[ccmCiphertext.Length];
+ccm.Decrypt(ccmNonce, ccmCiphertext, ccmTag, ccmPlaintext);
+
 // Large data: segments over MkvGcm. Keep the segment size the same for decrypt.
 // A random 7-byte prefix keeps one key to about 2^12 streams. Derive a key per stream for more.
-// Every mode below gets its own key: sharing one with raw block encryption leaks the GCM hash key or the CMAC subkeys.
 byte[] gcmKey = RandomNumberGenerator.GetBytes(32);
 using var gcm = new MkvGcm(gcmKey, tagSizeInBytes: 16);
 byte[] noncePrefix = RandomNumberGenerator.GetBytes(MkvGcm.StreamNoncePrefixBytes);
@@ -64,6 +88,15 @@ MkvGcmStreaming.Encrypt(gcm, noncePrefix, plainStream, sealedStream);
 sealedStream.Position = 0;
 using var openedStream = new MemoryStream();
 MkvGcmStreaming.Decrypt(gcm, noncePrefix, sealedStream, openedStream);
+
+// Sector-layer storage: XTS with a 32-byte key whose halves differ. A data unit number must not repeat under one key.
+byte[] xtsKey = RandomNumberGenerator.GetBytes(32);
+using var xts = new MkvXts(xtsKey);
+byte[] sector = RandomNumberGenerator.GetBytes(512);
+byte[] encryptedSector = new byte[sector.Length];
+xts.Encrypt(dataUnitNumber: 0, sector, encryptedSector);
+byte[] decryptedSector = new byte[sector.Length];
+xts.Decrypt(dataUnitNumber: 0, encryptedSector, decryptedSector);
 
 // Message authentication without encryption: CMAC (no nonce) or GMAC (a nonce that never repeats under one key).
 byte[] cmacKey = RandomNumberGenerator.GetBytes(32);
