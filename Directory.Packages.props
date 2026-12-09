@@ -9,6 +9,6 @@
     <PackageVersion Include="GitHubActionsTestLogger" Version="3.0.6" />
     <PackageVersion Include="BenchmarkDotNet" Version="0.15.8" />
     <!-- Stays on the major of the SDK in global.json; the ignore rule in dependabot.yml keeps Dependabot off the next major. -->
-    <PackageVersion Include="Microsoft.SourceLink.GitHub" Version="10.0.404" />
+    <PackageVersion Include="Microsoft.SourceLink.GitHub" Version="10.0.405" />
   </ItemGroup>
 </Project>
