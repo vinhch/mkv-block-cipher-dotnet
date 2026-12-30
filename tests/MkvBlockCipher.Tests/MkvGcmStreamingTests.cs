@@ -276,6 +276,40 @@ public sealed class MkvGcmStreamingTests
         Assert.Equal(BuildStream(gcm, NoncePrefixA, plaintext, SegmentBytes, AssociatedData1), actual);
     }
 
+    // The source wipes the associated data on every read, so a later segment that hashed it again would differ.
+    [Theory]
+    [MemberData(nameof(CallPaths))]
+    public void AssociatedData_IsHashedOncePerStream(CallPath path)
+    {
+        using MkvGcm gcm = CreateGcm();
+        byte[] plaintext = Pattern(MultiSegmentLength, 21);
+        byte[] original = Pattern(40, 22);
+        byte[] expected = BuildStream(gcm, NoncePrefixA, plaintext, SegmentBytes, original);
+
+        byte[] encryptData = (byte[])original.Clone();
+        using WipingStream plaintextSource = new(plaintext, encryptData);
+        Assert.Equal(expected, EncryptAll(path, gcm, NoncePrefixA, plaintextSource, SegmentBytes, encryptData));
+
+        byte[] decryptData = (byte[])original.Clone();
+        using WipingStream ciphertextSource = new(expected, decryptData);
+        Assert.Equal(plaintext, DecryptAll(path, gcm, NoncePrefixA, ciphertextSource, SegmentBytes, decryptData));
+    }
+
+    private sealed class WipingStream(byte[] data, byte[] toWipe) : MemoryStream(data)
+    {
+        public override int Read(Span<byte> buffer)
+        {
+            Array.Clear(toWipe);
+            return base.Read(buffer);
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Array.Clear(toWipe);
+            return base.ReadAsync(buffer, cancellationToken);
+        }
+    }
+
     [Theory]
     [MemberData(nameof(CallPaths))]
     public void Decrypt_EmptyFinalAtNonZeroIndex_Throws(CallPath path)

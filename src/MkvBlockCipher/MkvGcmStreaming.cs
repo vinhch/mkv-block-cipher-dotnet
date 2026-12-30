@@ -35,7 +35,7 @@ public static class MkvGcmStreaming
     /// <param name="source">The plaintext. Read to its end; not disposed.</param>
     /// <param name="destination">Receives the ciphertext. Not disposed.</param>
     /// <param name="segmentSizeBytes">Plaintext bytes per segment, from <see cref="MinSegmentSizeBytes"/> to <see cref="MaxSegmentSizeBytes"/>.</param>
-    /// <param name="associatedData">Bound to every segment and not stored.</param>
+    /// <param name="associatedData">Bound to every segment and not stored. Hashed once, when the call starts.</param>
     /// <exception cref="ArgumentNullException"><paramref name="gcm"/>, <paramref name="source"/> or <paramref name="destination"/> is null.</exception>
     /// <exception cref="ArgumentException">
     /// <paramref name="noncePrefix"/> is not 7 bytes, <paramref name="source"/> is not readable, <paramref name="destination"/>
@@ -46,7 +46,7 @@ public static class MkvGcmStreaming
     /// <exception cref="ObjectDisposedException"><paramref name="gcm"/> has been disposed.</exception>
     /// <remarks>
     /// On any exception the output is incomplete and must be discarded. Exceptions from the streams propagate unwrapped.
-    /// Buffers: two pinned arrays per call, zeroed before return.
+    /// Buffers: two pinned arrays and a 16-byte one per call, zeroed before return.
     /// </remarks>
     public static void Encrypt(
         MkvGcm gcm,
@@ -68,7 +68,7 @@ public static class MkvGcmStreaming
     /// <param name="source">The ciphertext. Read to its end; not disposed.</param>
     /// <param name="destination">Receives the verified plaintext. Not disposed.</param>
     /// <param name="segmentSizeBytes">The segment size used to encrypt.</param>
-    /// <param name="associatedData">The associated data used to encrypt.</param>
+    /// <param name="associatedData">The associated data used to encrypt. Hashed once, when the call starts.</param>
     /// <exception cref="ArgumentNullException"><paramref name="gcm"/>, <paramref name="source"/> or <paramref name="destination"/> is null.</exception>
     /// <exception cref="ArgumentException">
     /// <paramref name="noncePrefix"/> is not 7 bytes, <paramref name="source"/> is not readable, or <paramref name="destination"/>
@@ -81,7 +81,7 @@ public static class MkvGcmStreaming
     /// </exception>
     /// <exception cref="ObjectDisposedException"><paramref name="gcm"/> has been disposed.</exception>
     /// <remarks>
-    /// Buffers: two pinned arrays per call, zeroed before return. The failing segment's plaintext is never written.
+    /// Buffers: two pinned arrays and a 16-byte one per call, zeroed before return. The failing segment's plaintext is never written.
     /// </remarks>
     public static void Decrypt(
         MkvGcm gcm,
@@ -104,12 +104,12 @@ public static class MkvGcmStreaming
     /// <param name="source">The plaintext. Read to its end; not disposed.</param>
     /// <param name="destination">Receives the ciphertext. Not disposed.</param>
     /// <param name="segmentSizeBytes">Plaintext bytes per segment, from <see cref="MinSegmentSizeBytes"/> to <see cref="MaxSegmentSizeBytes"/>.</param>
-    /// <param name="associatedData">Bound to every segment and not stored.</param>
+    /// <param name="associatedData">Bound to every segment and not stored. Hashed once, when the call starts.</param>
     /// <param name="cancellationToken">Checked before each segment. Segments already written stay written.</param>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
     /// <remarks>
     /// Other exceptions are those of <see cref="Encrypt"/>. Awaits do not capture the synchronization context. Buffers: two
-    /// pinned arrays per call, zeroed before the task completes.
+    /// pinned arrays and a 16-byte one per call, zeroed before the task completes.
     /// </remarks>
     public static ValueTask EncryptAsync(
         MkvGcm gcm,
@@ -134,12 +134,12 @@ public static class MkvGcmStreaming
     /// <param name="source">The ciphertext. Read to its end; not disposed.</param>
     /// <param name="destination">Receives the verified plaintext. Not disposed.</param>
     /// <param name="segmentSizeBytes">The segment size used to encrypt.</param>
-    /// <param name="associatedData">The associated data used to encrypt.</param>
+    /// <param name="associatedData">The associated data used to encrypt. Hashed once, when the call starts.</param>
     /// <param name="cancellationToken">Checked before each segment. Segments already written stay written.</param>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
     /// <remarks>
     /// Other exceptions are those of <see cref="Decrypt"/>. Awaits do not capture the synchronization context. Buffers: two
-    /// pinned arrays per call, zeroed before the task completes.
+    /// pinned arrays and a 16-byte one per call, zeroed before the task completes.
     /// </remarks>
     public static ValueTask DecryptAsync(
         MkvGcm gcm,
@@ -169,8 +169,10 @@ public static class MkvGcmStreaming
         // The extra byte is the lookahead that tells a full non-final segment from the final one.
         byte[] input = GC.AllocateUninitializedArray<byte>(segmentSizeBytes + tagBytes + 1, pinned: true);
         byte[] output = GC.AllocateUninitializedArray<byte>(segmentSizeBytes + tagBytes, pinned: true);
+        byte[] state = GC.AllocateArray<byte>(MkvGcm.AssociatedDataStateBytes, pinned: true);
         try
         {
+            gcm.AbsorbAssociatedData(associatedData, state);
             int carried = 0;
             uint index = firstSegmentIndex;
             while (true)
@@ -183,8 +185,8 @@ public static class MkvGcmStreaming
                 }
 
                 int plaintextBytes = isLast ? total : segmentSizeBytes;
-                gcm.EncryptSegment(noncePrefix, index, isLast, input.AsSpan(0, plaintextBytes),
-                    output.AsSpan(0, plaintextBytes), output.AsSpan(plaintextBytes, tagBytes), associatedData);
+                gcm.EncryptStreamSegment(noncePrefix, index, isLast, input.AsSpan(0, plaintextBytes),
+                    output.AsSpan(0, plaintextBytes), output.AsSpan(plaintextBytes, tagBytes), state, associatedData.Length);
                 destination.Write(output.AsSpan(0, plaintextBytes + tagBytes));
 
                 if (isLast)
@@ -203,6 +205,7 @@ public static class MkvGcmStreaming
         {
             CryptographicOperations.ZeroMemory(input);
             CryptographicOperations.ZeroMemory(output);
+            CryptographicOperations.ZeroMemory(state);
         }
     }
 
@@ -219,8 +222,10 @@ public static class MkvGcmStreaming
         int wireSegmentBytes = segmentSizeBytes + tagBytes;
         byte[] input = GC.AllocateUninitializedArray<byte>(wireSegmentBytes + 1, pinned: true);
         byte[] output = GC.AllocateUninitializedArray<byte>(wireSegmentBytes, pinned: true);
+        byte[] state = GC.AllocateArray<byte>(MkvGcm.AssociatedDataStateBytes, pinned: true);
         try
         {
+            gcm.AbsorbAssociatedData(associatedData, state);
             int carried = 0;
             uint index = firstSegmentIndex;
             while (true)
@@ -231,8 +236,8 @@ public static class MkvGcmStreaming
                 ThrowIfBadFraming(isLast, wireBytes, tagBytes, index);
 
                 int plaintextBytes = wireBytes - tagBytes;
-                gcm.DecryptSegment(noncePrefix, index, isLast, input.AsSpan(0, plaintextBytes),
-                    input.AsSpan(plaintextBytes, tagBytes), output.AsSpan(0, plaintextBytes), associatedData);
+                gcm.DecryptStreamSegment(noncePrefix, index, isLast, input.AsSpan(0, plaintextBytes),
+                    input.AsSpan(plaintextBytes, tagBytes), output.AsSpan(0, plaintextBytes), state, associatedData.Length);
                 destination.Write(output.AsSpan(0, plaintextBytes));
 
                 if (isLast)
@@ -251,6 +256,7 @@ public static class MkvGcmStreaming
         {
             CryptographicOperations.ZeroMemory(input);
             CryptographicOperations.ZeroMemory(output);
+            CryptographicOperations.ZeroMemory(state);
         }
     }
 
@@ -269,8 +275,10 @@ public static class MkvGcmStreaming
         // The extra byte is the lookahead that tells a full non-final segment from the final one.
         byte[] input = GC.AllocateUninitializedArray<byte>(segmentSizeBytes + tagBytes + 1, pinned: true);
         byte[] output = GC.AllocateUninitializedArray<byte>(segmentSizeBytes + tagBytes, pinned: true);
+        byte[] state = GC.AllocateArray<byte>(MkvGcm.AssociatedDataStateBytes, pinned: true);
         try
         {
+            gcm.AbsorbAssociatedData(associatedData.Span, state);
             int carried = 0;
             uint index = firstSegmentIndex;
             while (true)
@@ -285,8 +293,8 @@ public static class MkvGcmStreaming
                 }
 
                 int plaintextBytes = isLast ? total : segmentSizeBytes;
-                gcm.EncryptSegment(noncePrefix.Span, index, isLast, input.AsSpan(0, plaintextBytes),
-                    output.AsSpan(0, plaintextBytes), output.AsSpan(plaintextBytes, tagBytes), associatedData.Span);
+                gcm.EncryptStreamSegment(noncePrefix.Span, index, isLast, input.AsSpan(0, plaintextBytes),
+                    output.AsSpan(0, plaintextBytes), output.AsSpan(plaintextBytes, tagBytes), state, associatedData.Length);
                 await destination.WriteAsync(output.AsMemory(0, plaintextBytes + tagBytes), cancellationToken)
                     .ConfigureAwait(false);
 
@@ -306,6 +314,7 @@ public static class MkvGcmStreaming
         {
             CryptographicOperations.ZeroMemory(input);
             CryptographicOperations.ZeroMemory(output);
+            CryptographicOperations.ZeroMemory(state);
         }
     }
 
@@ -324,8 +333,10 @@ public static class MkvGcmStreaming
         int wireSegmentBytes = segmentSizeBytes + tagBytes;
         byte[] input = GC.AllocateUninitializedArray<byte>(wireSegmentBytes + 1, pinned: true);
         byte[] output = GC.AllocateUninitializedArray<byte>(wireSegmentBytes, pinned: true);
+        byte[] state = GC.AllocateArray<byte>(MkvGcm.AssociatedDataStateBytes, pinned: true);
         try
         {
+            gcm.AbsorbAssociatedData(associatedData.Span, state);
             int carried = 0;
             uint index = firstSegmentIndex;
             while (true)
@@ -338,8 +349,8 @@ public static class MkvGcmStreaming
                 ThrowIfBadFraming(isLast, wireBytes, tagBytes, index);
 
                 int plaintextBytes = wireBytes - tagBytes;
-                gcm.DecryptSegment(noncePrefix.Span, index, isLast, input.AsSpan(0, plaintextBytes),
-                    input.AsSpan(plaintextBytes, tagBytes), output.AsSpan(0, plaintextBytes), associatedData.Span);
+                gcm.DecryptStreamSegment(noncePrefix.Span, index, isLast, input.AsSpan(0, plaintextBytes),
+                    input.AsSpan(plaintextBytes, tagBytes), output.AsSpan(0, plaintextBytes), state, associatedData.Length);
                 await destination.WriteAsync(output.AsMemory(0, plaintextBytes), cancellationToken).ConfigureAwait(false);
 
                 if (isLast)
@@ -358,6 +369,7 @@ public static class MkvGcmStreaming
         {
             CryptographicOperations.ZeroMemory(input);
             CryptographicOperations.ZeroMemory(output);
+            CryptographicOperations.ZeroMemory(state);
         }
     }
 

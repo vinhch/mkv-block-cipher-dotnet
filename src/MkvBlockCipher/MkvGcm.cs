@@ -19,6 +19,8 @@ public sealed class MkvGcm : IDisposable
     private const int BlockBytes = 16;
     private const int NonceBytes = 12;
 
+    internal const int AssociatedDataStateBytes = BlockBytes;
+
     /// <summary>Nonce lengths in bytes: exactly 12.</summary>
     public static KeySizes NonceByteSizes { get; } = new(NonceBytes, NonceBytes, 0);
 
@@ -240,6 +242,37 @@ public sealed class MkvGcm : IDisposable
     }
 
     internal void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed, this);
+
+    internal void AbsorbAssociatedData(ReadOnlySpan<byte> associatedData, Span<byte> state) =>
+        Ghash.AbsorbAssociatedData(_h, associatedData, state);
+
+    // EncryptSegment for the streams, resumed from AbsorbAssociatedData's state. No length or overlap checks: the caller
+    // passes its own buffers, sized to TagSizeInBytes.
+    internal void EncryptStreamSegment(
+        ReadOnlySpan<byte> noncePrefix, uint segmentIndex, bool isLastSegment, ReadOnlySpan<byte> plaintext,
+        Span<byte> ciphertext, Span<byte> tag, ReadOnlySpan<byte> associatedDataState, int associatedDataLength)
+    {
+        ThrowIfDisposed();
+        Span<byte> nonce = stackalloc byte[NonceBytes];
+        BuildSegmentNonce(noncePrefix, segmentIndex, isLastSegment, nonce);
+        Gcm.EncryptResumed(_cipher.Engine, _cipher.RoundKeys, _h, nonce, plaintext, ciphertext, tag,
+            associatedDataState, associatedDataLength);
+    }
+
+    internal void DecryptStreamSegment(
+        ReadOnlySpan<byte> noncePrefix, uint segmentIndex, bool isLastSegment, ReadOnlySpan<byte> ciphertext,
+        ReadOnlySpan<byte> tag, Span<byte> plaintext, ReadOnlySpan<byte> associatedDataState, int associatedDataLength)
+    {
+        ThrowIfDisposed();
+        Span<byte> nonce = stackalloc byte[NonceBytes];
+        BuildSegmentNonce(noncePrefix, segmentIndex, isLastSegment, nonce);
+        if (!Gcm.DecryptResumed(_cipher.Engine, _cipher.RoundKeys, _h, nonce, ciphertext, tag, plaintext,
+            associatedDataState, associatedDataLength))
+        {
+            CryptographicOperations.ZeroMemory(plaintext);
+            throw new CryptographicException(DecryptFailure.Message);
+        }
+    }
 
     private static void BuildSegmentNonce(ReadOnlySpan<byte> noncePrefix, uint segmentIndex, bool isLastSegment, Span<byte> nonce)
     {

@@ -12,18 +12,6 @@ internal static class Ghash
 {
     private const int BlockBytes = 16;
 
-    internal static void Compute(ReadOnlySpan<byte> h, ReadOnlySpan<byte> associatedData, ReadOnlySpan<byte> ciphertext, Span<byte> output)
-    {
-        if (Pclmulqdq.IsSupported)
-        {
-            ComputePclmul(h, associatedData, ciphertext, output);
-        }
-        else
-        {
-            ComputeSoftware(h, associatedData, ciphertext, output);
-        }
-    }
-
     internal static void ComputeSoftware(ReadOnlySpan<byte> h, ReadOnlySpan<byte> associatedData, ReadOnlySpan<byte> ciphertext, Span<byte> output)
     {
         Hash(h, associatedData, ciphertext, output, usePclmul: false);
@@ -32,6 +20,32 @@ internal static class Ghash
     internal static void ComputePclmul(ReadOnlySpan<byte> h, ReadOnlySpan<byte> associatedData, ReadOnlySpan<byte> ciphertext, Span<byte> output)
     {
         Hash(h, associatedData, ciphertext, output, usePclmul: true);
+    }
+
+    // The hash state after the padded associated data. It depends on H, so the caller zeroes it.
+    internal static void AbsorbAssociatedData(ReadOnlySpan<byte> h, ReadOnlySpan<byte> associatedData, Span<byte> state)
+    {
+        RequireLength(h, nameof(h));
+        RequireLength(state, nameof(state));
+
+        Span<byte> block = stackalloc byte[BlockBytes];
+        state.Clear();
+        AbsorbPadded(h, associatedData, state, block, Pclmulqdq.IsSupported);
+        CryptographicOperations.ZeroMemory(block);
+    }
+
+    // Compute, resumed from the state AbsorbAssociatedData wrote. The state is left unchanged.
+    internal static void ComputeResumed(
+        ReadOnlySpan<byte> h, ReadOnlySpan<byte> associatedDataState, int associatedDataLength,
+        ReadOnlySpan<byte> ciphertext, Span<byte> output)
+    {
+        RequireLength(h, nameof(h));
+        RequireLength(associatedDataState, nameof(associatedDataState));
+        RequireLength(output, nameof(output));
+
+        Span<byte> state = stackalloc byte[BlockBytes];
+        associatedDataState.CopyTo(state);
+        Finish(h, state, associatedDataLength, ciphertext, output, Pclmulqdq.IsSupported);
     }
 
     // Output is written last, so it may overlap the inputs.
@@ -44,9 +58,19 @@ internal static class Ghash
         Span<byte> state = stackalloc byte[BlockBytes];
         Span<byte> block = stackalloc byte[BlockBytes];
         AbsorbPadded(h, associatedData, state, block, usePclmul);
+        CryptographicOperations.ZeroMemory(block);
+        Finish(h, state, associatedData.Length, ciphertext, output, usePclmul);
+    }
+
+    // Absorbs the ciphertext and the length block, writes the hash and zeroes the state.
+    private static void Finish(
+        ReadOnlySpan<byte> h, Span<byte> state, int associatedDataLength, ReadOnlySpan<byte> ciphertext,
+        Span<byte> output, bool usePclmul)
+    {
+        Span<byte> block = stackalloc byte[BlockBytes];
         AbsorbPadded(h, ciphertext, state, block, usePclmul);
 
-        BinaryPrimitives.WriteUInt64BigEndian(block, (ulong)associatedData.Length * 8);
+        BinaryPrimitives.WriteUInt64BigEndian(block, (ulong)associatedDataLength * 8);
         BinaryPrimitives.WriteUInt64BigEndian(block.Slice(8), (ulong)ciphertext.Length * 8);
         Absorb(h, block, state, usePclmul);
 

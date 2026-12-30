@@ -115,11 +115,13 @@ public sealed class GhashTests
     public void Empty_inputs_give_the_zero_block()
     {
         byte[] h = Filled(0x5C, 16);
-        byte[] viaCompute = Filled(0xFF, 16);
+        byte[] viaResumed = Filled(0xFF, 16);
         byte[] viaSoftware = Filled(0xFF, 16);
-        Ghash.Compute(h, ReadOnlySpan<byte>.Empty, ReadOnlySpan<byte>.Empty, viaCompute);
+        byte[] state = Filled(0xFF, 16);
+        Ghash.AbsorbAssociatedData(h, ReadOnlySpan<byte>.Empty, state);
+        Ghash.ComputeResumed(h, state, 0, ReadOnlySpan<byte>.Empty, viaResumed);
         Ghash.ComputeSoftware(h, ReadOnlySpan<byte>.Empty, ReadOnlySpan<byte>.Empty, viaSoftware);
-        Assert.Equal(new byte[16], viaCompute);
+        Assert.Equal(new byte[16], viaResumed);
         Assert.Equal(new byte[16], viaSoftware);
     }
 
@@ -154,7 +156,7 @@ public sealed class GhashTests
         byte[] h = Filled(0x01, hLength);
         byte[] output = Filled(0xA5, outputLength);
         ArgumentException exception = Assert.Throws<ArgumentException>(
-            () => Ghash.Compute(h, ReadOnlySpan<byte>.Empty, ReadOnlySpan<byte>.Empty, output));
+            () => Ghash.ComputeResumed(h, new byte[16], 0, ReadOnlySpan<byte>.Empty, output));
         Assert.Equal(paramName, exception.ParamName);
         Assert.Equal(Filled(0xA5, outputLength), output);
     }
